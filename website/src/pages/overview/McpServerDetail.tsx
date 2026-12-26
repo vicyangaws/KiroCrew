@@ -201,6 +201,7 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
           server={s.name}
           tools={s.tools}
           disabledTools={s.disabledTools || []}
+          offInFile={s.disabledToolsShared || []}
           pendingTools={pendingTools}
           locked={s.enabled === false || kind === 'blocked'}
           notice={denyNotice}

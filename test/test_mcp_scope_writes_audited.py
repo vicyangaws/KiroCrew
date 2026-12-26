@@ -1,4 +1,4 @@
-"""An MCP apply keeps an omitted kiro-cli scope, and each flag write is audited.
+"""An MCP apply keeps every omitted scope, and each flag write is audited.
 
 ``POST /api/mcp/apply`` read an omitted ``kiroGlobal`` as ``false`` and removed the
 server from ``~/.kiro/settings/mcp.json``, while every companion scope key kept its
@@ -47,6 +47,252 @@ async def test_an_omitted_kiro_global_keeps_the_server_and_false_removes_it(
     assert resp.status == 200, _payload(resp)
     assert set(_read_global(sandbox)) == {"b"}
     assert _rows(sandbox, "mcp_scope_apply")[-1] == "a mc=on(added) kiro=off(removed)"
+
+
+def _write_store(tmp_path: Path, servers: dict) -> Path:
+    store = tmp_path / "crew" / "mcp.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    return store
+
+
+def _read_store(store: Path) -> dict:
+    return json.loads(store.read_text(encoding="utf-8"))["mcpServers"]
+
+
+async def test_an_omitted_kirocrew_keeps_a_server_that_is_off_in_kiro_crew(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another scope, and a tool, change without turning the server back on."""
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    _write_global(sandbox, {})
+    store = _write_store(tmp_path, {"a": {"command": "a", "disabled": True}})
+
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [{"name": "a", "kiroGlobal": True}]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_store(store)["a"] == {"command": "a", "disabled": True}
+    assert set(_read_global(sandbox)) == {"a"}
+    assert _rows(sandbox, "mcp_scope_apply") == ["a mc=off(noop) kiro=on(added)"]
+
+    change = {"name": "a", "toolOverrides": {"search": False}}
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [change]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_store(store)["a"]["disabled"] is True
+    assert _read_store(store)["a"]["disabledTools"] == ["search"]
+
+
+@pytest.mark.parametrize("muted", [False, True])
+async def test_removing_the_last_shared_entry_keeps_the_omitted_kirocrew_state(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, muted: bool
+) -> None:
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    entry = {"command": "a", **({"disabled": True} if muted else {})}
+    _write_global(sandbox, {"a": entry})
+
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [{"name": "a", "kiroGlobal": False}]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_global(sandbox) == {}
+    assert _read_store(tmp_path / "crew" / "mcp.json")["a"] == entry
+    state = "off" if muted else "on"
+    assert _rows(sandbox, "mcp_scope_apply")[0].startswith(f"a mc={state}(")
+
+
+async def test_removing_a_shared_entry_keeps_what_only_it_said(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The launch, the switched-off state and the switched-off tools move to the store."""
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    _write_global(
+        sandbox,
+        {
+            "tuned": {"command": "t", "args": ["-x"]},
+            "off": {"command": "o", "disabled": True},
+            "tools": {"command": "s", "disabledTools": ["wipe"]},
+        },
+    )
+    store = _write_store(
+        tmp_path,
+        {
+            "tuned": {"disabledTools": ["search"]},
+            "off": {"command": "o"},
+            "tools": {"command": "s", "disabledTools": ["search"]},
+        },
+    )
+    changes = [{"name": n, "kiroGlobal": False} for n in ("tuned", "off", "tools")]
+
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": changes}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_global(sandbox) == {}
+    assert _read_store(store) == {
+        "tuned": {"command": "t", "args": ["-x"], "disabledTools": ["search"]},
+        "off": {"command": "o", "disabled": True},
+        "tools": {"command": "s", "disabledTools": ["search", "wipe"]},
+    }
+
+
+@pytest.mark.parametrize(
+    ("shared", "own", "kept"),
+    [
+        # Crew's own fields win; the ones only the shared entry has come along.
+        (
+            {"command": "node", "args": ["srv.js"], "env": {"A": "1"}, "timeout": 5},
+            {"command": "node", "env": {"A": "2"}},
+            {"command": "node", "args": ["srv.js"], "env": {"A": "2"}, "timeout": 5},
+        ),
+        ({"type": "registry"}, None, {"type": "registry"}),
+        ({"type": "registry"}, {"timeout": 5}, {"type": "registry", "timeout": 5}),
+        # A program and an address are two servers: neither gets the other's launch.
+        (
+            {"command": "node", "args": ["srv.js"], "timeout": 5},
+            {"url": "https://mcp.example.com/mcp"},
+            {"url": "https://mcp.example.com/mcp", "timeout": 5},
+        ),
+        ({"command": "node", "args": ["srv.js"]}, {"type": "registry"}, {"type": "registry"}),
+    ],
+)
+async def test_removing_the_last_shared_entry_leaves_a_whole_server_in_the_store(
+    sandbox: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shared: dict,
+    own: dict | None,
+    kept: dict,
+) -> None:
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    _write_global(sandbox, {"a": shared})
+    store = _write_store(tmp_path, {} if own is None else {"a": own})
+
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [{"name": "a", "kiroGlobal": False}]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_global(sandbox) == {}
+    assert _read_store(store) == {"a": kept}
+
+
+async def test_a_pointer_to_the_admins_catalog_moves_to_another_shared_file(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    cc_path = tmp_path / "cc.json"
+    cc_path.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+    monkeypatch.setattr(mcp_mod, "_extra_mcp_scopes", lambda: [McpScope("cc", cc_path, None)])
+    _write_global(sandbox, {"a": {"type": "registry"}})
+    store = _write_store(tmp_path, {})
+
+    change = {"name": "a", "kiroGlobal": False, "ccGlobal": True}
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [change]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_global(sandbox) == {} and _read_store(store) == {}
+    assert json.loads(cc_path.read_text(encoding="utf-8"))["mcpServers"] == {
+        "a": {"type": "registry"}
+    }
+
+
+async def test_removing_a_shared_entry_goes_by_the_store_and_not_by_the_agent_file(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent file still shows the last rebuild, where the tool is off already."""
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    cc_path = tmp_path / "cc.json"
+    cc_path.write_text(json.dumps({"mcpServers": {"a": {"command": "a"}}}), encoding="utf-8")
+    monkeypatch.setattr(mcp_mod, "_extra_mcp_scopes", lambda: [McpScope("cc", cc_path, None)])
+    entry = {"command": "a", "disabledTools": ["wipe"]}
+    _write_global(sandbox, {"a": entry})
+    monkeypatch.setattr(mcp_mod, "_read_agent_spec", lambda *a, **k: {"mcpServers": {"a": entry}})
+    store = _write_store(tmp_path, {})
+
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [{"name": "a", "kiroGlobal": False}]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_global(sandbox) == {}
+    assert _read_store(store) == {"a": {"disabledTools": ["wipe"]}}
+
+
+@pytest.mark.parametrize("answer", ["raises", "unreadable", "corrupt", "ambiguous"])
+async def test_a_shared_entry_stays_when_the_store_cannot_take_over_what_it_says(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    entry = {"command": "a", "disabledTools": ["wipe"]}
+    _write_global(sandbox, {"a": entry})
+    store = _write_store(tmp_path, {"a": {"command": "a"}})
+
+    def cannot_write(path: Path, _data: object) -> None:
+        assert path == store, "a shared file was written first"
+        raise OSError("read-only file system")
+
+    request = _request({"changes": [{"name": "a", "kiroGlobal": False}]})
+    if answer == "raises":
+        monkeypatch.setattr(mcp_mod, "_atomic_write", cannot_write)
+        with pytest.raises(OSError, match="read-only"):
+            await mcp_mod.api_mcp_apply(request)
+    else:
+        monkeypatch.setattr(mcp_mod, "_keep_what_leaves", lambda *_args: answer)
+        resp = await mcp_mod.api_mcp_apply(request)
+        assert (resp.status == 200) is (answer == "ambiguous"), _payload(resp)
+    assert _read_global(sandbox) == {"a": entry}
+    assert _read_store(store) == {"a": {"command": "a"}}
+
+
+async def test_turning_a_switched_off_shared_entry_on_leaves_kiro_crew_off(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    _write_global(sandbox, {"a": {"command": "a", "disabled": True}})
+    store = _write_store(tmp_path, {"a": {"command": "a"}})
+
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [{"name": "a", "kiroGlobal": True}]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_global(sandbox) == {"a": {"command": "a"}}
+    assert _read_store(store) == {"a": {"command": "a", "disabled": True}}
+
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [{"name": "a", "kirocrew": True}]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_store(store) == {"a": {"command": "a"}}
+
+
+async def test_a_tool_change_keeps_the_other_tools_a_provider_file_switches_off(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store's list replaces a provider file's, so it starts from that one."""
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    cc_path = tmp_path / "cc.json"
+    cc = {"mcpServers": {"a": {"command": "a", "disabledTools": ["wipe"]}}}
+    cc_path.write_text(json.dumps(cc), encoding="utf-8")
+    monkeypatch.setattr(mcp_mod, "_extra_mcp_scopes", lambda: [McpScope("cc", cc_path, None)])
+    _write_global(sandbox, {})
+    store = _write_store(tmp_path, {"a": {"command": "a"}})
+
+    async def tools_after(**overrides: bool) -> list[str]:
+        change = {"name": "a", "toolOverrides": overrides}
+        resp = await mcp_mod.api_mcp_apply(_request({"changes": [change]}))
+        assert resp.status == 200, _payload(resp)
+        return _read_store(store)["a"]["disabledTools"]
+
+    assert await tools_after(search=False) == ["wipe", "search"]
+    assert await tools_after(search=True, wipe=True) == []
+
+    _write_store(tmp_path, {"a": {"command": "a"}})
+    change = {"name": "a", "ccGlobal": False}
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [change]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_store(store) == {"a": {"command": "a", "disabledTools": ["wipe"]}}
+
+
+async def test_a_tool_change_takes_nothing_from_a_file_that_does_not_apply(
+    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Kiro global holds the server, so a provider file's list never applies."""
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (Path(), True))
+    cc_path = tmp_path / "cc.json"
+    cc = {"mcpServers": {"a": {"command": "a", "disabledTools": ["export"]}}}
+    cc_path.write_text(json.dumps(cc), encoding="utf-8")
+    monkeypatch.setattr(mcp_mod, "_extra_mcp_scopes", lambda: [McpScope("cc", cc_path, None)])
+    _write_global(sandbox, {"a": {"command": "a"}})
+    store = _write_store(tmp_path, {"a": {"command": "a"}})
+
+    change = {"name": "a", "toolOverrides": {"search": False}}
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [change]}))
+    assert resp.status == 200, _payload(resp)
+    assert _read_store(store)["a"]["disabledTools"] == ["search"]
 
 
 async def test_a_toggle_names_the_server_the_file_and_the_state_change(
