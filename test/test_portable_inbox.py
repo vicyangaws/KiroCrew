@@ -309,6 +309,47 @@ def test_first_start_from_many_threads_makes_one_store(tmp_path: Path) -> None:
         assert len(set(pool.map(start, range(8)))) == 1
 
 
+def test_a_start_waits_for_a_file_another_start_is_still_writing(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The file is all zeros while a writer holds SQLite's lock, as it can be mid-commit."""
+    path = tmp_path / "inbox.db"
+    SqliteStore(path)
+    whole = path.read_bytes()
+    writer = sqlite3.connect(path, isolation_level=None)
+    writer.execute("BEGIN EXCLUSIVE")
+    path.write_bytes(bytes(len(whole)))
+    real = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, **{**k, "timeout": 0.1}))
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        SqliteStore(path)
+    path.write_bytes(whole)
+    writer.rollback()
+    writer.close()
+    assert SqliteStore(path).for_account("alice").ensure(key="k")["address"]
+
+
+def test_a_start_after_a_writer_died_mid_write_rolls_its_journal_back(tmp_path: Path) -> None:
+    path = tmp_path / "inbox.db"
+    SqliteStore(path).for_account("alice").ensure(key="kept")
+    # A child writes past its page cache, so the file changes before the commit, then dies.
+    die = (
+        "import os, sqlite3, sys\n"
+        "db = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+        "db.execute('PRAGMA cache_size=1')\n"
+        "db.execute('BEGIN IMMEDIATE')\n"
+        "for n in range(300):\n"
+        "    db.execute('INSERT INTO account(name) VALUES(?)', (str(n) * 400,))\n"
+        "os._exit(0)\n"
+    )
+    subprocess.run([sys.executable, "-c", die, str(path)], check=True)  # noqa: S603
+    assert (tmp_path / "inbox.db-journal").stat().st_size
+    alice = SqliteStore(path).for_account("alice")
+    assert alice.ensure(key="kept") == alice.ensure(key="kept")
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM account").fetchone() == (1,)
+
+
 def test_a_store_takes_turns_between_threads(store: SqliteStore, monkeypatch: Any) -> None:
     """Two threads never poll SQLite's own lock, which starved one until its timeout."""
     inside = 0
