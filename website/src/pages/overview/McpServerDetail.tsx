@@ -14,7 +14,7 @@ import McpRowClientSecret from './McpRowClientSecret'
 import McpServerSignIn, { type McpSignInPlan } from './McpServerSignIn'
 import { McpFixButton, type McpServerOps } from './McpServerRow'
 import McpToolsPanel from './McpToolsPanel'
-import { asksForSignIn, canCheck, disabledInSharedConfig, isEditable, failedLast, isRemovable, keyOnOAuthServer, mcpFix, mcpReasonLine, mcpSourceLabel, tempRefusalNote, type McpFix, type McpStatusKind, type PendingChange, type ScopeKey } from './mcpServerModel'
+import { asksForSignIn, canCheck, disabledInSharedConfig, isEditable, failedLast, isRemovable, keyOnOAuthServer, lastCheckedAt, mcpFix, mcpReasonLine, mcpSourceLabel, tempRefusalNote, type McpFix, type McpStatusKind, type PendingChange, type ScopeKey } from './mcpServerModel'
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -118,6 +118,7 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
   onToggleTool: (tool: string, enabled: boolean) => void
 }) {
   const configOff = disabledInSharedConfig(s)
+  const checkedAt = lastCheckedAt(s)
   const probeError = s.status === 'error' ? s.error : undefined
   // The probe never started this server and says why; nothing failed.
   const notProbed = s.status === 'outdated' && !s.probeFailing ? s.error : undefined
@@ -182,9 +183,9 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
           </Fact>
         )}
         <Fact label={i18nT('pages.mcpServers.fact_source')}>{mcpSourceLabel(s)}</Fact>
-        {!!s.probedAt && (
+        {checkedAt > 0 && (
           <Fact label={i18nT('pages.mcpServers.fact_checked')}>
-            <span title={fmtDateTime(s.probedAt * 1000)}>{timeAgo(s.probedAt)}</span>
+            <span title={fmtDateTime(checkedAt * 1000)}>{timeAgo(checkedAt)}</span>
           </Fact>
         )}
         <Fact label={i18nT('pages.mcpServers.fact_on_in')}>
@@ -201,6 +202,7 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
           server={s.name}
           tools={s.tools}
           disabledTools={s.disabledTools || []}
+          offInFile={s.disabledToolsShared || []}
           pendingTools={pendingTools}
           locked={s.enabled === false || kind === 'blocked'}
           notice={denyNotice}
