@@ -12,7 +12,8 @@ envelope ``[Worker report]``).
   alone wakes nobody. A
   crewmate's changed cron result reports the same way (:func:`note_cron_result`).
 * **One wake per turn end, deferred while busy**: one pending entry per worker,
-  delivered when the thread's own turn task ends, never on a timer, never twice.
+  delivered when the thread's own turn task ends, and again on a timer only
+  after a usage limit refused it (:func:`mate_limited_reports._reports_wait`).
   Pending reports are held in memory and kept on disk while the bounded record
   has room; reports arriving after it is full remain in memory only. A worker
   turn that ends quietly
@@ -34,7 +35,10 @@ what has waited longer goes first.
 After a person's Stop (:func:`hold_after_stop`) the flush starts nothing until
 the next turn starts in the thread (a person's message, a scheduled check-in, a
 cron or patrol turn, a queued entry; :func:`release_stop_hold`), and that turn's
-end delivers what was held.
+end delivers what was held. A spent usage limit holds reports until its reset
+(:func:`mate_limited_reports._limit_holds`), and a report wake it refused leaves them owed
+(:func:`mate_limited_reports._owe_again`), sent again after a delay when no reset is ahead
+(:func:`mate_limited_reports._reports_wait`).
 Per-gateway state lives on the dashboard state object, never in module globals.
 """
 
@@ -47,6 +51,7 @@ from typing import Any
 
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
+from kiro_crew.dashboard import mate_limited_reports as limited
 from kiro_crew.dashboard import mate_pending_writer
 
 logger = logging.getLogger(__name__)
@@ -805,7 +810,8 @@ def _fenced(state: Any, key: str, slot: Any) -> bool:
     """A read in :func:`_flush` ended on a thread that is not *slot*'s to run now. True when
     another thread now holds *key*: the flush runs again on it, since nothing else would
     for what waits there. While *slot*'s close is still going on it may yet be refused, so
-    the owner's waiting refs are looked at again later."""
+    the owner's waiting refs are looked at again later, and a resend with no delay running
+    starts one, unless a known reset is ahead: the reports wait for that."""
     from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
 
     current = state.get_slot(key)
@@ -813,6 +819,12 @@ def _fenced(state: Any, key: str, slot: Any) -> bool:
         return True
     if current is slot and getattr(slot, "is_closing", False):
         owner_wake._look_again(state)
+        resend = limited._resends(state).get(key)
+        due = resend is not None and (resend["due"] or not resend["begun"])
+        if resend is not None and due and resend["timer"] is None:
+            resend.update(begun=True, due=False)
+            if not limited._reset_ahead(slot):
+                limited._start_resend(state, key, resend)
     return False
 
 
@@ -1068,6 +1080,12 @@ async def _flush(state: Any, key: str) -> bool:
             # The thread went idle during the reads above: the next pass reads the tag.
             continue
         if reports and _idle(slot):
+            if limited._reports_wait(state, slot):
+                # A wake now would meet the same spent limit. The reports wait for the
+                # reset, a later turn end or the resend.
+                if held:
+                    limited._look_after_hold(state, key, slot)
+                return False
             # Remove the batch durably before dispatch. This is the at-most-once
             # boundary: a crash after the write may lose the batch, but a restart
             # can never deliver it twice.
@@ -1092,6 +1110,8 @@ async def _flush(state: Any, key: str) -> bool:
                     or getattr(slot, "is_closing", False)
                     or wake_held(state, key, slot)
                     or not _idle(slot)
+                    # Last: its first ask after a refusal starts the resend delay.
+                    or limited._reports_wait(state, slot)
                 )
                 if declined:
                     restore_generation = mate_pending_writer.return_from_delivery(
@@ -1100,7 +1120,9 @@ async def _flush(state: Any, key: str) -> bool:
                     await _shielded_written(state, restore_generation)
                     if cancelled:
                         raise asyncio.CancelledError
-                    return False
+                    if held and limited._limit_holds(slot):
+                        limited._look_after_hold(state, key, slot)
+                    return _fenced(state, key, slot)
                 mirrored = _mirrored(state, slot)
                 started = dispatch_hidden_turn(
                     state,
@@ -1135,9 +1157,21 @@ async def _flush(state: Any, key: str) -> bool:
                     )
                     await _shielded_written(state, restore_generation)
                     return False
-                for names in sign_in_names.values():
-                    _sign_in_told(state).setdefault(key, set()).update(names)
+                signs_in = {name for names in sign_in_names.values() for name in names}
+                if signs_in:
+                    _sign_in_told(state).setdefault(key, set()).update(signs_in)
                 logger.info("worker report woke %s (%d worker(s))", key, len(reports))
+                for other, (older, *_rest) in limited._carried(state).items():
+                    # A chat closed under this key may still carry older reports of these
+                    # workers: refused later, they would reach the Bot after the newer ones.
+                    for worker in reports.keys() & older.keys() if other.key == key else ():
+                        reports[worker]["turns"] += older.pop(worker)["turns"]
+                limited._carried(state)[slot] = (
+                    reports,
+                    next(reversed(limited._rows(slot)), None),
+                    signs_in,
+                )
+                limited._refused(state).discard(slot)
                 return False
             finally:
                 if _delivering(state).get(key) is reports:
@@ -1381,6 +1415,7 @@ def note_turn_end(
                 link=thread_url(creator.agent, slot.key),
             )
         elif is_crewmate_thread(slot):
+            limited._owe_again(state, slot)
             if has_pending(state, slot.key):
                 schedule_flush(state, slot.key)
             if slot.key not in _notice_checked(state):

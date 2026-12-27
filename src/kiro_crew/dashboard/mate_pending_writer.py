@@ -304,6 +304,26 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
     return changed(state)
 
 
+def put_back(state: Any, key: str, reports: dict[str, dict[str, Any]]) -> int:
+    """Hold *reports* again after the turn that carried them was refused, and request the write.
+
+    Unlike a declined batch, their room in the record was given up when that turn started, so
+    each is admitted like a new report. This process gave them a turn, so none counts as
+    held by an earlier one (:func:`all_from_record`).
+    """
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    for entry in reports.values():
+        for name in _INTERNAL_FIELDS:
+            entry.pop(name, None)
+    wanted = return_from_delivery(state, key, reports)
+    held = wakes._pending(state)[key]
+    for worker, entry in reports.items():
+        if held[worker] is entry:
+            mark_durable(state, key, worker, entry)
+    return wanted
+
+
 async def written(state: Any, wanted: int) -> bool:
     result = getattr(state, "_mate_pending_write_result", (-1, False))
     if result[0] >= wanted:

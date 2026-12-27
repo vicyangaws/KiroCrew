@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
+from kiro_crew.dashboard.mate_limited_reports import note_limit_refusal
 from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.security import redact
@@ -507,23 +508,27 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             and not _stop_pressed(turn)
         ):
             _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
-        slot.append(
-            "error",
-            _card_text,
-            "msg msg-err",
-            meta=_unentitled_meta,
-        )
-        # The turn ended on a terminal provider/runtime error the user
-        # must act on (a 5xx/throttle timeout, an unentitled model, a
-        # malformed-request rejection). Ring the bell so an operator in
-        # another session is not left to find the inline card. A row the
-        # sign-in fix is offered on rings the ``AcpAuthRequired`` arm's
-        # signed-out note, not an unexplained error.
-        turn.died_notice = (
-            "chat_stopped_signed_out"
-            if (_unentitled_meta or {}).get("kind") in (AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND)
-            else "chat_stopped_error"
-        )
+        # A wake that carries worker reports and meets the limit the chat already ends on
+        # adds no second card and rings no second bell for it.
+        if not note_limit_refusal(state, slot, _unentitled_meta or {}):
+            slot.append(
+                "error",
+                _card_text,
+                "msg msg-err",
+                meta=_unentitled_meta,
+            )
+            # The turn ended on a terminal provider/runtime error the user
+            # must act on (a 5xx/throttle timeout, an unentitled model, a
+            # malformed-request rejection). Ring the bell so an operator in
+            # another session is not left to find the inline card. A row the
+            # sign-in fix is offered on rings the ``AcpAuthRequired`` arm's
+            # signed-out note, not an unexplained error.
+            turn.died_notice = (
+                "chat_stopped_signed_out"
+                if (_unentitled_meta or {}).get("kind")
+                in (AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND)
+                else "chat_stopped_error"
+            )
         # Record a STRUCTURAL terminal outcome for this slot's last turn,
         # but ONLY for a self-driven nudge fire (``_directive_self_wake``).
         # A malformed-request rejection is deterministic in the payload's
