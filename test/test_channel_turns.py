@@ -1734,7 +1734,7 @@ class TestAMonitorWake:
         ("raises", "verdict", "result"),
         [
             (SessionClosingError("closing"), Verdict.SHUTTING_DOWN, MonitorDispatchResult.BUSY),
-            (RuntimeError("claim failed"), Verdict.FAILED, MonitorDispatchResult.UNAVAILABLE),
+            (RuntimeError("claim failed"), Verdict.FAILED, MonitorDispatchResult.BUSY),
         ],
     )
     def test_a_failed_claim_holds_nothing(self, spooled, raises, verdict, result) -> None:

@@ -323,7 +323,7 @@ class TestDispatcher:
         assert completions == []
 
     @pytest.mark.asyncio
-    async def test_monitor_wake_cold_start_failure_is_unavailable(self) -> None:
+    async def test_monitor_wake_cold_start_failure_retries_as_busy(self) -> None:
         d, _cli, sess = _dispatcher({"u1"}, raise_on_get=True)
         completions: list[MonitorActionCompletion] = []
 
@@ -336,7 +336,7 @@ class TestDispatcher:
             monitor_completion=MonitorCompletionHook("mon-1", "failure-a", _complete),
         )
 
-        assert result is MonitorDispatchResult.UNAVAILABLE
+        assert result is MonitorDispatchResult.BUSY
         assert sess.released == []
         assert sess.failures == []
         assert completions == []

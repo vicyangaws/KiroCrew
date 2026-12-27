@@ -527,10 +527,15 @@ def _monitor_result(verdict: Verdict, *, accepted: bool, acquired: bool) -> Moni
         return MonitorDispatchResult.DISPATCHED
     if verdict in (Verdict.BUSY, Verdict.SHUTTING_DOWN):
         return MonitorDispatchResult.BUSY
-    if verdict is Verdict.FAILED and acquired:
+    if verdict is Verdict.FAILED:
         # The wake's provider turn either ran (and the claim is spent) or never
-        # opened (and the claim may be retried).
-        return MonitorDispatchResult.DISPATCHED if accepted else MonitorDispatchResult.BUSY
+        # opened (and the claim may be retried). A session start that failed
+        # held no claim, so it is retried too, as on Slack.
+        return (
+            MonitorDispatchResult.DISPATCHED
+            if acquired and accepted
+            else MonitorDispatchResult.BUSY
+        )
     return MonitorDispatchResult.UNAVAILABLE
 
 
