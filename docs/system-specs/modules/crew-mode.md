@@ -6931,7 +6931,8 @@ stay in the file under its size cap. A re-create that adopts the deleted Bot's k
 store (`adopt_memory_store`) takes its thread, and so its kept reports, with it.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
-At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
+`start_dashboard` reads the kept reports back only after its upgrade-notice pass
+(`offer_notices_then_restore_reports`), so a thread owed a notice gets it first. At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
 metadata stay, while its turn count includes the stored turns. Each thread's
 delivery is scheduled: a busy thread waits for its turn, a paused Bot for Resume,
 and a person's Stop, which is held in memory, does not outlast the
@@ -6939,7 +6940,14 @@ restart. A kept report whose thread had no slot at read-back is scheduled when
 `rehydrate_slot_from_history_async` publishes that slot, whether the user opens
 it, a check-in loads it, or the deferred-slot retry builds it. A restored parked
 send that is still held does not hold the reports back, so they can be delivered
-before it. A missing or closed slot leaves the report pending. The same flush delivers the refs an installed app sent
+before it. One the startup drain accepted keeps the thread busy, and when that drain ends
+(`_release_boot_acceptance`), the reports of every thread it accepted a card in are
+scheduled, outside the drain's accepted card ids, so a report turn never sends a card
+the start let go. While memory is not prepared no report is taken for delivery: a
+preparation under way is waited for, and a failed or stopped one leaves the reports
+pending and kept for the next start. A missing or closed slot leaves the report pending, and
+so does a thread its slug's DM binding no longer names (a Bot deleted and made again
+under its name while the old thread stayed open): no report turn starts there. The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
 `app`, after an owed upgrade notice and after the reports. The refs of the machine

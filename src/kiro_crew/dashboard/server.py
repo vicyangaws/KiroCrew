@@ -1830,20 +1830,14 @@ async def start_dashboard(
     _crew_task.add_done_callback(state._background_tasks.discard)
 
     # A crewmate the migration above moved tells its user once, in its own
-    # thread; a thread not open yet is offered it at its next turn end.
-    from kiro_crew.dashboard.mate_thread_wakes import offer_upgrade_notices
+    # thread; a thread not open yet is offered it at its next turn end. Then the
+    # worker reports a busy, stopped or paused Bot had not been given before the
+    # last stop are delivered, each once, after any notice its thread is owed.
+    from kiro_crew.dashboard.mate_thread_wakes import offer_notices_then_restore_reports
 
-    _notice_task = asyncio.create_task(offer_upgrade_notices(state))
+    _notice_task = asyncio.create_task(offer_notices_then_restore_reports(state))
     state._background_tasks.add(_notice_task)
     _notice_task.add_done_callback(state._background_tasks.discard)
-
-    # The worker reports a busy, stopped or paused Bot had not been given before the
-    # last stop are delivered now, each once.
-    from kiro_crew.dashboard.mate_thread_wakes import restore_pending_reports
-
-    _reports_task = asyncio.create_task(restore_pending_reports(state))
-    state._background_tasks.add(_reports_task)
-    _reports_task.add_done_callback(state._background_tasks.discard)
 
     # Remove the hosts apps launched once their lifetime passes (``ctx.hosts``); the
     # first pass waits two minutes, off the boot path.
