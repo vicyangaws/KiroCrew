@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useLocation } from 'react-router-dom'
-import { createTestStore, renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
+import { sseDisconnected } from '../store/dashboardSlice'
 import SchedulePage from '../pages/SchedulePage'
 import { api } from '../api/client'
 import { DURABLE_PREF_KEYS } from '../lib/uiPrefsKeys'
@@ -39,11 +40,11 @@ const press = (name: string) => fireEvent.click(within(guide()!).getByRole('butt
 const Where = () => <span data-testid="where">{useLocation().pathname}</span>
 
 function visit() {
-  const store = createTestStore()
+  const store = createConnectedTestStore()
   const view = renderWithProviders(<><SchedulePage /><Where /></>, { store, route: '/schedule' })
   // Drawn at once: the page waits for nothing.
   expect(screen.getByTestId('page-title')).toBeInTheDocument()
-  return { ...view, notice: () => store.getState().chat.agentSwitchNotice }
+  return { ...view, store, notice: () => store.getState().chat.agentSwitchNotice }
 }
 
 beforeEach(() => {
@@ -176,6 +177,17 @@ describe('the page guide of Schedule', () => {
     expect(stored.join('\n')).toContain(PROMPT)
     expect([localStorage.getItem(CLOSED), localStorage.getItem(OFF)]).toEqual([null, null])
     expect(guide()).toBeInTheDocument()
+  })
+
+  it('Set one up in chat is off and says why while the gateway is away', async () => {
+    const { store } = visit()
+    act(() => { store.dispatch(sseDisconnected()) })
+    const off = within(guide()!).getByRole('button', { name: 'Set one up in chat disabled — gateway offline' })
+    expect(off).toBeDisabled()
+    expect(within(guide()!).getByRole('button', { name: 'Close this guide' })).toBeEnabled()
+    fireEvent.click(off)
+    await act(async () => {})
+    expect(mocked.createChatSlot).not.toHaveBeenCalled()
   })
 
   it('stays on Schedule and says so when the chat cannot be created', async () => {

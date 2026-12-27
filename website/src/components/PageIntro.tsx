@@ -5,8 +5,10 @@ import { useAppDispatch, useAppStore } from '../store'
 import { createChatForView, handOffUnstagedPrefill, reportCreateFailure, showCreatedChat } from '../lib/createdChatView'
 import { isElectron } from '../lib/electron'
 import { useCloseAction } from '../hooks/useCloseAction'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import type { PageIntroPage } from '../hooks/usePageIntro'
 import { i18nT } from '../i18n/t'
+import { offlineProps } from '../utils/offline'
 import { useAskingNavigate, useGuardedLeave } from './NavigationLeaveGuard'
 import { Btn, IconButton } from './ui'
 
@@ -33,6 +35,10 @@ export default function PageIntro({ page, className, stay, onClose, onTurnOff }:
   const { closeAction, closeActionSupported } = useCloseAction()
   const mayQuit = isElectron && !(closeActionSupported && closeAction === 'background')
   const discover = page === 'discover'
+  // A new chat needs the gateway, so its button is off without one, as the sidebar's New chat is. The closing buttons stay on.
+  const connected = useConnected()
+  const connecting = useGatewayConnecting()
+  const chatLabel = discover ? i18nT('components.pageIntro.try_in_chat') : i18nT('components.pageIntro.set_up_in_chat')
   const setUpInChat = useMutation({
     networkMode: 'always',
     mutationFn: async () => {
@@ -55,7 +61,8 @@ export default function PageIntro({ page, className, stay, onClose, onTurnOff }:
           {discover ? i18nT('components.pageIntro.discover_body') : mayQuit ? i18nT('components.pageIntro.schedule_body_while_running') : i18nT('components.pageIntro.schedule_body')}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Btn type="button" busy={setUpInChat.isPending} onClick={() => guardedLeave(() => setUpInChat.mutate(), '/chat')}>{discover ? i18nT('components.pageIntro.try_in_chat') : i18nT('components.pageIntro.set_up_in_chat')}</Btn>
+          {/* Spread only while offline: `aria-disabled="false"` would contradict `busy`. */}
+          <Btn type="button" busy={setUpInChat.isPending} disabled={!connected} {...(connected ? {} : offlineProps(false, i18nT('utils.offline.create_sessions'), chatLabel, connecting))} onClick={() => guardedLeave(() => setUpInChat.mutate(), '/chat')}>{chatLabel}</Btn>
           <Btn type="button" className="border-transparent px-1 text-muted hover:border-transparent hover:bg-transparent hover:text-text" onClick={onTurnOff}>{i18nT('components.pageIntro.turn_off')}</Btn>
         </div>
       </section>
